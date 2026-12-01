@@ -1,113 +1,71 @@
-import streamlit as st
-from src.ui.base_layout import style_background_dashboard, style_base_layout
-from src.components.header import header_dashboard
-from src.components.footer import footer_dashboard
-from PIL import Image
-import numpy as np
-from src.pipelines.face_pipeline import predict_attendance, get_face_embeddings, train_classifier
-from src.pipelines.voice_pipeline import get_voice_embedding
-from src.database.db import get_all_students, create_student, get_student_subjects, get_student_attendance, unenroll_student_to_subject
 import time
-from src.components.dialog_enroll import enroll_dialog
+
+import numpy as np
+import streamlit as st
+from PIL import Image
+
+from src.components.dashboard_layout import greeting_card, id_card, sidebar_nav, stat_tiles
+from src.components.page_footer import footer_dashboard
+from src.components.header import header_dashboard
+from src.components.profile_page import student_profile_page
+from src.components.qr_enroll import qr_enroll_dialog
+from src.components.student_leave import leave_application_dialog, leave_history_section
+from src.components.subject_calendar import student_subject_calendar_dialog
+from src.components.calendar_notices import holiday_notice
+from src.components.student_assistant import assistant_page
+from src.components.substitute_notices import substitute_notice
+from src.components.timetable_view import subjects_with_teachers, week_view
+from src.components.student_insights import badges_section, planner_section, today_classes_section
 from src.components.subject_card import subject_card
+from src.database.admin_db import get_setting, log_device_event
+from src.database.schedule_db import min_attendance
+from src.database.db import (
+    get_all_students,
+    get_student_attendance,
+    get_student_subjects,
+    student_pin_login_checked,
+)
+from src.pipelines.face_pipeline import MATCH_THRESHOLD, get_face_embeddings, predict_attendance
+from src.ui.base_layout import style_background_dashboard, style_base_layout
+from src.ui.theme import apply_theme
+from src.utils.attendance_calendar import percentage, student_percentage, student_summary
+from src.utils.batch import row_label
+from src.utils.liveness import CHALLENGES, challenge_passed, get_landmarks, pick_challenge
+from src.utils.security import client_ip, device_id, session_expired
 
 
 def student_dashboard():
     student_data = st.session_state.student_data
     student_id = student_data["student_id"]
 
-    # ─── SECURE INTERFACE RE-ALIGNMENT CONFIGS ───
-    st.markdown(
-        """
-        <style>
-        /* Target base wrapper keys directly through precise block mappings */
-        div[data-testid="stColumn"]:has(button[key="logoutbtn"]) {
-            min-width: 250px !important; /* Button box area spacing standard clear limit */
-        }
-        
-        div[data-testid="stColumn"] button[key="logoutbtn"] {
-            background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
-            color: white !important;
-            border: none !important;
-            border-radius: 14px !important;
-            padding: 0.7rem 2rem !important;
-            font-weight: 700 !important;
-            font-size: 1.02rem !important;
-            box-shadow: 0 10px 25px -5px rgba(79, 70, 229, 0.4) !important;
-            transition: all 0.2s ease-in-out !important;
-            height: auto !important;
-            width: 100% !important;
-            white-space: nowrap !important; /* Absolute layout tracking block lock */
-        }
-
-        div[data-testid="stColumn"] button[key="logoutbtn"]:hover {
-            transform: translateY(-2px) !important;
-            box-shadow: 0 15px 30px -5px rgba(79, 70, 229, 0.55) !important;
-            background: linear-gradient(135deg, #1d4ed8 0%, #4338ca 100%) !important;
-            color: white !important;
-        }
-
-        .welcome-right-panel-text-fixed {
-            margin: 0 0 12px 0 !important;
-            font-size: 22px !important;
-            font-weight: 400 !important;
-            color: #0f172a !important;
-            text-align: center !important;
-            white-space: nowrap !important;
-        }
-        </style>
-    """,
-        unsafe_allow_html=True,
+    page = sidebar_nav(
+        [
+            ("dashboard", "Dashboard", ":material/dashboard:"),
+            ("subjects", "My Subjects", ":material/menu_book:"),
+            ("timetable", "Timetable", ":material/calendar_view_week:"),
+            ("planner", "Attendance Planner", ":material/insights:"),
+            ("assistant", "Ask AI", ":material/smart_toy:"),
+            ("badges", "Streaks & Badges", ":material/local_fire_department:"),
+            ("leave", "Leave", ":material/event_busy:"),
+            ("profile", "Profile", ":material/account_circle:"),
+        ],
+        "student_page",
+        "student_data",
+        "dashboard",
     )
 
-    c1, c2 = st.columns([5, 1], vertical_alignment="center")
+    if page == "profile":
+        student_profile_page(student_data)
+        footer_dashboard()
+        return
 
-    with c1:
-        header_dashboard()
-
-    with c2:
-        if st.button("Logout", type="primary", key="logoutbtn"):
-            st.session_state["is_logged_in"] = False
-            if "student_data" in st.session_state:
-                del st.session_state.student_data
-            st.session_state["login_type"] = None
-            st.rerun()
-
-    st.markdown(
-        f"""
-        <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-        </style>
-        <div style="text-align:center; margin-top:10px; margin-bottom:30px;">
-            <h2 style=" color:#0f172a;
-            font-weight:500;
-            margin-bottom:6px;
-            font-size:20px;
-            font-family:'Inter', sans-serif !important;">
-                👋 Welcome Back, {student_data["name"]}
-            </h2>
-            <p style="color:#64748b; font-size:18px; margin:0;">
-                Manage your attendance, courses and records
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    # Symmetrical horizontal spacing mapping row lines
-    c3, c4 = st.columns([2, 1], vertical_alignment="center")
-    with c3:
-        st.header("Your Enrolled Subjects")
-    with c4:
-        if st.button(
-            "Enroll in Subject",
-            type="primary",
-            use_container_width=True,
-            key="enroll_subject_main_dashboard_btn",
-        ):
-            enroll_dialog()
-
-    st.divider()
+    if page == "leave":
+        st.markdown('<div class="page-hero"><h1>Leave</h1><p>Apply for leave and track its status</p></div>', unsafe_allow_html=True)
+        if st.button("Apply for Leave", type="primary", icon=":material/edit_calendar:", key="apply_leave_page_btn"):
+            leave_application_dialog(student_data)
+        leave_history_section(student_id)
+        footer_dashboard()
+        return
 
     # Secure database interaction layer
     subjects = []
@@ -129,180 +87,260 @@ def student_dashboard():
                         st.rerun()
                     return
 
-    stats_map = {}
+    logs_by_subject = {}
     for log in logs:
-        sid = log["subject_id"]
-        if sid not in stats_map:
-            stats_map[sid] = {"total": 0, "attended": 0}
-        stats_map[sid]["total"] += 1
-        if log.get("is_present"):
-            stats_map[sid]["attended"] += 1
+        logs_by_subject.setdefault(log["subject_id"], []).append(log)
 
-    if subjects:
-        cols = st.columns(2)
-        for i, sub_node in enumerate(subjects):
-            sub = sub_node["subjects"]
-            sid = sub["subject_id"]
-            stats = stats_map.get(sid, {"total": 0, "attended": 0})
+    subject_by_id = {n["subjects"]["subject_id"]: n["subjects"] for n in subjects}
 
-            # Scope locking key parameters using default args in lambda/function
-            def create_unenroll_callback(course_id, course_name):
-                def unenroll_button():
-                    if st.button(
-                        "Unenroll from this course",
-                        type="tertiary",
-                        icon=":material/delete_forever:",
-                        key=f"unsub_{course_id}",
-                    ):
-                        unenroll_student_to_subject(student_id, course_id)
-                        st.toast(f"Unenrolled from {course_name} successfully!")
-                        time.sleep(0.5)
-                        st.rerun()
-                return unenroll_button
+    totals = [student_summary(logs_by_subject.get(n["subjects"]["subject_id"], [])) for n in subjects]
+    attended_total = sum(x[0] for x in totals)
+    sessions_total = sum(x[1] for x in totals)
+    leave_total = sum(x[2] for x in totals)
+    overall = percentage(attended_total, sessions_total, leave_total) or 0
+    target = min_attendance()
+    overall_color = "var(--an-good)" if overall >= target else "var(--an-bad)"
 
-            with cols[i % 2]:
-                subject_card(
-                    name=sub["name"],
-                    code=sub["subject_code"],
-                    section=sub["section"],
-                    stats=[
-                        ("📅", 'Total', stats["total"]),
-                        ("✅", 'Attended', stats["attended"]),
-                    ],
-                    footer_callback=create_unenroll_callback(sid, sub["name"]),
-                )
-    else:
-        st.info("No enrolled courses detected. Click on 'Enroll in Subject' to start adding classes.")
+    if page == "dashboard":
+        greeting_card(student_data["name"], ["Student", f"{len(subjects)} subjects"])
+        info_col, stats_col = st.columns([1, 1.6], gap="medium")
+        with info_col:
+            id_card(
+                student_data["name"],
+                "STUDENT",
+                [
+                    ("Enrollment", student_data.get("enrollment_no") or "-"),
+                    ("Course", student_data.get("course") or "-"),
+                    ("Batch", row_label(student_data) or "Not set"),
+                    ("Section", student_data.get("section") or "-"),
+                ],
+                f"{len(subjects)} subjects",
+                "Overall",
+                f"{overall:.0f}%",
+            )
+        with stats_col:
+            stat_tiles(
+                [
+                    {"icon": "📊", "label": "Overall attendance", "value": f"{overall:.0f}%", "color": overall_color, "hint": f"Minimum required: {target}%"},
+                    {"icon": "✅", "label": "Classes attended", "value": attended_total},
+                    {"icon": "📅", "label": "Total classes", "value": sessions_total},
+                    {"icon": "🌴", "label": "Approved leave days", "value": leave_total},
+                ]
+            )
 
+        today_classes_section(subject_by_id)
+        substitute_notice("student", subject_ids=list(subject_by_id))
+        holiday_notice(list(subject_by_id.values()))
+        footer_dashboard()
+        return
+
+    if page == "timetable":
+        st.markdown('<div class="page-hero"><h1>Timetable</h1><p>Your weekly classes, rooms and teachers</p></div>', unsafe_allow_html=True)
+        week_view(subjects_with_teachers(subject_by_id), "student")
+        footer_dashboard()
+        return
+
+    if page == "assistant":
+        assistant_page(student_data, subject_by_id, logs_by_subject, target)
+        footer_dashboard()
+        return
+
+    if page == "planner":
+        st.markdown('<div class="page-hero"><h1>Attendance Planner</h1><p>How many classes you can miss, or must attend, in each subject</p></div>', unsafe_allow_html=True)
+        planner_section({sid: sub["name"] for sid, sub in subject_by_id.items()}, logs_by_subject, target)
+        footer_dashboard()
+        return
+
+    if page == "badges":
+        st.markdown('<div class="page-hero"><h1>Streaks &amp; Badges</h1><p>Keep attending to unlock them all</p></div>', unsafe_allow_html=True)
+        badges_section(logs, target)
+        footer_dashboard()
+        return
+
+    # page == "subjects"
+    if True:
+        with st.container(key="actionbar"):
+            c3, c4 = st.columns([2, 1], vertical_alignment="center")
+        with c3:
+            st.header("Your Enrolled Subjects")
+        with c4:
+            if st.button("Scan QR to enroll", icon=":material/qr_code_scanner:", type="primary", use_container_width=True, key="scan_qr_btn"):
+                qr_enroll_dialog(student_id)
+
+        if subjects:
+            with st.container(key="cardgrid"):
+                for i, sub_node in enumerate(subjects):
+                    sub = sub_node["subjects"]
+                    sid = sub["subject_id"]
+                    percent, class_days, attended_days = student_percentage(logs_by_subject.get(sid, []))
+
+                    def create_card_actions(course_id, course_name):
+                        def card_actions():
+                            if st.button(
+                                "View attendance calendar",
+                                icon=":material/calendar_month:",
+                                key=f"cal_{course_id}",
+                                type="primary",
+                                width="stretch",
+                            ):
+                                student_subject_calendar_dialog(student_id, subject_by_id[course_id])
+                        return card_actions
+
+                    subject_card(
+                        name=sub["name"],
+                        code=sub["subject_code"],
+                        section=sub["section"],
+                        stats=[
+                            ("📅", 'Classes', class_days),
+                            ("✅", 'Attended', attended_days),
+                        ],
+                        percent=percent,
+                        footer_callback=create_card_actions(sid, sub["name"]),
+                    )
+        else:
+            st.info("You are not enrolled in any subject yet. Scan the QR code shown by your teacher, or ask the college office.")
     footer_dashboard()
+
+
+def _finish_login(student, method):
+    """Marks the student as logged in and records the device for proxy detection."""
+    st.session_state.is_logged_in = True
+    st.session_state.user_role = "student"
+    st.session_state.student_data = student
+    log_device_event(student["student_id"], f"login_{method}", device_id(), client_ip())
+    for key in ("fl_candidate", "fl_challenge", "fl_first"):
+        st.session_state.pop(key, None)
+    st.rerun()
+
+
+def _reset_face_login():
+    for key in ("fl_candidate", "fl_challenge", "fl_first"):
+        st.session_state.pop(key, None)
+    st.session_state["fl_round"] = st.session_state.get("fl_round", 0) + 1
+    st.rerun()
+
+
+def _liveness_required():
+    try:
+        return get_setting("liveness_required", "1") == "1"
+    except Exception:
+        return True
+
+
+def _face_login():
+    round_id = st.session_state.get("fl_round", 0)
+    candidate = st.session_state.get("fl_candidate")
+
+    if candidate is None:
+        photo = st.camera_input("Position your face in the center", key=f"login_cam_1_{round_id}")
+        if not photo:
+            return
+        img = np.array(Image.open(photo).convert("RGB"))
+        with st.spinner("AI is scanning..."):
+            detected, _, num_faces = predict_attendance(img)
+        if num_faces == 0:
+            st.warning("Face not found!")
+        elif num_faces > 1:
+            st.warning("Multiple faces found. Only you should be in the photo.")
+        elif not detected:
+            st.error("Face not recognized. If you are a new student, please contact the college office to register your face.")
+        else:
+            student_id = list(detected.keys())[0]
+            student = next((s for s in get_all_students() if s["student_id"] == student_id), None)
+            if not student:
+                st.error("Your account is not active. Please contact the college office.")
+            elif not _liveness_required():
+                _finish_login(student, "face")
+            else:
+                landmarks = get_landmarks(img)
+                if landmarks is None:
+                    st.warning("Could not read your face clearly. Try again in better light.")
+                else:
+                    st.session_state["fl_candidate"] = student
+                    st.session_state["fl_challenge"] = pick_challenge()
+                    st.session_state["fl_first"] = landmarks
+                    st.rerun()
+        return
+
+    challenge = st.session_state["fl_challenge"]
+    st.success(f"Almost done, {candidate['name']}. Now: **{CHALLENGES[challenge]}** and take another photo.")
+    photo = st.camera_input("Second photo", key=f"login_cam_2_{round_id}", label_visibility="collapsed")
+    if st.button("Start again", key="fl_restart", type="tertiary"):
+        _reset_face_login()
+    if not photo:
+        return
+
+    img = np.array(Image.open(photo).convert("RGB"))
+    landmarks = get_landmarks(img)
+    if landmarks is None:
+        st.warning("Could not read exactly one face. Try again.")
+        return
+    passed, reason = challenge_passed(challenge, st.session_state["fl_first"], landmarks)
+    if not passed:
+        st.error(reason)
+        return
+
+    encodings = get_face_embeddings(img)
+    stored = candidate.get("face_embedding")
+    if not encodings or not stored:
+        st.error("Could not verify your face. Please try again.")
+        return
+    # The head is turned or the eyes are closed in this photo, so the limit is a little looser than for the first photo.
+    if float(np.linalg.norm(np.array(stored) - np.array(encodings[0]))) > MATCH_THRESHOLD + 0.1:
+        st.error("This does not look like the same person. Please start again.")
+        return
+    _finish_login(candidate, "face")
 
 
 def student_screen():
     style_background_dashboard()
     style_base_layout()
 
-    # CSS Block
-    st.markdown(
-        """
-        <style>
-        [data-testid="stAppViewContainer"], .stApp { background: #f8fafc !important; }
-        
-        div[data-testid="stColumn"] button[key="logoutbtn"],
-        div[data-testid="stColumn"] button[key="enroll_subject_main_dashboard_btn"] {
-            background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
-            color: white !important;
-            border-radius: 14px !important;
-            padding: 0.7rem 2rem !important;
-            font-weight: 700 !important;
-        }
-
-        div[data-testid="stColumn"] button[key="ui_back_btn_fixed"] {
-            background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
-            color: white !important;
-            border-radius: 12px !important;
-            padding: 0.6rem 2rem !important;
-            font-weight: 700 !important;
-            float: right !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+    apply_theme()
 
     # ─── RELOAD SESSION PERSISTENCE ───
     if st.session_state.get("is_logged_in") and st.session_state.get("student_data"):
+        if session_expired("student"):
+            from src.utils.session_persist import forget
+            forget()
+            for key in ("is_logged_in", "student_data", "student_page"):
+                st.session_state.pop(key, None)
+            st.session_state["idle_logout_notice"] = True
+            st.rerun()
         student_dashboard()
         return
 
-    # ─── NAVIGATION ROW ───
     nav_col1, nav_col2 = st.columns([3, 1], vertical_alignment="center")
     with nav_col1:
         header_dashboard()
     with nav_col2:
-        if st.button("Back", key="ui_back_btn_fixed", type="primary"):
+        if st.button("Back", key="ui_back_btn_fixed", type="secondary", width="stretch"):
             st.session_state["login_type"] = None
             st.rerun()
 
-    # --- Face Scanning Logic ---
-    st.markdown('<div class="hero"><h1>Login using FaceID</h1></div>', unsafe_allow_html=True)
-    
-    photo_source = st.camera_input("Position your face in the center")
-    
-    # Bug Fix: Initialize registration flag safely at the top level
-    show_registration = False
+    if st.session_state.pop("idle_logout_notice", False):
+        st.warning("You were signed out because of inactivity.")
 
-    if photo_source:
-        img = np.array(Image.open(photo_source))
+    with st.container(key="loginbox"):
+        st.markdown(
+            '<div class="page-hero"><h1>Login using FaceID</h1><p>Look at the camera to sign in</p></div>',
+            unsafe_allow_html=True,
+        )
 
-        with st.spinner("AI is scanning.."):
-            detected, all_ids, num_faces = predict_attendance(img)
+        _face_login()
 
-            if num_faces == 0:
-                st.warning("Face not found!")
-            elif num_faces > 1:
-                st.warning("Multiple faces found")
-            else:
-                if detected:
-                    student_id = list(detected.keys())[0]
-                    all_students = get_all_students()
-                    student = next(
-                        (s for s in all_students if s["student_id"] == student_id),
-                        None,
-                    )
-
+        with st.expander("Trouble with FaceID? Login with Username & PIN instead"):
+            pin_username = st.text_input("Username", key="student_pin_login_username")
+            pin_value = st.text_input("PIN", type="password", key="student_pin_login_pin")
+            if st.button("Login with PIN", key="student_pin_login_btn", type="primary"):
+                if not pin_username or not pin_value:
+                    st.error("Please enter both username and PIN!")
+                else:
+                    student, error = student_pin_login_checked(pin_username, pin_value)
                     if student:
-                        st.session_state.is_logged_in = True
-                        st.session_state.user_role = "student"
-                        st.session_state.student_data = student
-                        st.toast(f"Welcome Back {student['name']}")
-                        time.sleep(1)
-                        st.rerun()
-                else:
-                    st.info("Face not recognized! You might be a new student!")
-                    show_registration = True
+                        _finish_login(student, "pin")
+                    else:
+                        st.error(error or "Incorrect username or PIN!")
 
-    if show_registration:
-        with st.container(border=True):
-            st.header("Register new Profile")
-            new_name = st.text_input("Enter your name", placeholder="E.g. Keshav Sharma")
-
-            st.subheader("Optional : Voice Enrollment")
-            st.info("Enroll your for voice only attendance")
-
-            audio_data = None
-            try:
-                audio_data = st.audio_input("Record a short phrase like 'I am present, My name is Keshav Sharma.'")
-            except Exception:
-                st.error("Audio Data failed!")
-
-            if st.button("Create Account", type="primary"):
-                if new_name:
-                    with st.spinner("Creating profile.."):
-                        img = np.array(Image.open(photo_source))
-                        encodings = get_face_embeddings(img)
-                        if encodings:
-                            face_emb = encodings[0].tolist()
-                            voice_emb = None
-                            if audio_data:
-                                voice_emb = get_voice_embedding(audio_data.read())
-
-                            response_data = create_student(
-                                new_name,
-                                face_embedding=face_emb,
-                                voice_embedding=voice_emb,
-                            )
-
-                            if response_data:
-                                train_classifier()
-                                st.session_state.is_logged_in = True
-                                st.session_state.user_role = "student"
-                                st.session_state.student_data = response_data[0]
-                                st.toast(f"Profile Created! Hi {new_name}!")
-                                time.sleep(1)
-                                st.rerun()
-                        else:
-                            st.error("Couldnt capture your facial features for registration")
-                else:
-                    st.warning("Please enter your name!")
-
+        st.caption("New student? Your face, username and PIN are set up by the college office.")
     footer_dashboard()

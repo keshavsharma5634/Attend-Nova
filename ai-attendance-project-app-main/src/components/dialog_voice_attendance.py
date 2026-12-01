@@ -5,7 +5,7 @@ from src.pipelines.voice_pipeline import process_bulk_audio
 from src.database.config import supabase
 
 import pandas as pd
-
+from src.utils.time_utils import now_ist_isoformat
 
 from src.components.dialog_attendance_results import show_attendance_result
 from datetime import datetime
@@ -110,8 +110,7 @@ def voice_attendance_dialog(selected_subject_id):
 
             results, attendance_to_log  = [], []
 
-            current_timestamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-
+            current_timestamp = now_ist_isoformat()
 
             for node in enrolled_students:
                 student = node['students']

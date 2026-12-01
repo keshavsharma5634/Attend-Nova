@@ -37,7 +37,7 @@ def get_face_embeddings(image_np):
         encodings.append(np.array(face_descriptor))
     return encodings
 
-@st.cache_resource
+#@st.cache_resource
 def get_trained_model():
     X = []
     y = []
@@ -72,36 +72,67 @@ def train_classifier():
     model_data = get_trained_model()
     return bool(model_data)
 
-def predict_attendance(class_image_np):
-    encodings = get_face_embeddings(class_image_np)
+# A face counts as a match only if its distance to a stored face is at most
+# MATCH_THRESHOLD. dlib's usual limit is 0.6, but that is loose: look-alikes and
+# poor lighting can fall inside it. 0.5 is safer for logging in.
+MATCH_THRESHOLD = 0.5
+# With two or more students, the best match must also beat the runner-up by this
+# much, so an unclear face is rejected instead of guessed.
+MIN_MARGIN = 0.04
+# Prints the distances to the terminal so the threshold can be tuned.
+FACE_DEBUG = True
 
+
+def match_face(encoding, known_ids, known_embeddings):
+    """
+    Finds the closest stored face by distance (no classifier involved).
+    Returns (student_id or None, best_distance).
+    """
+    if not known_ids:
+        return None, None
+
+    distances = np.linalg.norm(np.array(known_embeddings) - np.array(encoding), axis=1)
+    order = np.argsort(distances)
+    best_index = int(order[0])
+    best_distance = float(distances[best_index])
+
+    if FACE_DEBUG:
+        ranked = [(known_ids[int(i)], round(float(distances[int(i)]), 3)) for i in order[:3]]
+        print(f"[face] closest students (id, distance): {ranked}  limit={MATCH_THRESHOLD}")
+
+    if best_distance > MATCH_THRESHOLD:
+        return None, best_distance
+
+    if len(order) >= 2:
+        runner_up = float(distances[int(order[1])])
+        if runner_up - best_distance < MIN_MARGIN:
+            return None, best_distance
+
+    return known_ids[best_index], best_distance
+
+
+def predict_attendance(class_image_np):
+    """
+    Returns (detected, all_student_ids, number_of_faces_found).
+    detected is {student_id: True} for every face that matched a stored student.
+    """
+    encodings = get_face_embeddings(class_image_np)
     detected_student = {}
 
+    student_db = get_all_students() or []
+    known_ids, known_embeddings = [], []
+    for student in student_db:
+        embedding = student.get("face_embedding")
+        if embedding:
+            known_ids.append(student.get("student_id"))
+            known_embeddings.append(np.array(embedding))
 
-    model_data = get_trained_model()
-
-    if not model_data:
+    if not known_ids:
         return detected_student, [], len(encodings)
-    
-    clf = model_data['clf']
-    X_train = model_data['X']
-    y_train = model_data['y']
-
-    all_students = sorted(list(set(y_train)))
 
     for encoding in encodings:
-        if len(all_students)>= 2:
-            predicted_id= int(clf.predict([encoding])[0])
-        else:
-            predicted_id = int(all_students[0])
+        student_id, _ = match_face(encoding, known_ids, known_embeddings)
+        if student_id is not None:
+            detected_student[int(student_id)] = True
 
-        student_embedding = X_train[y_train.index(predicted_id)]
-
-        best_match_score = np.linalg.norm(student_embedding - encoding)
-
-        resemblance_threshold = 0.6
-
-        if best_match_score <= resemblance_threshold:
-            detected_student[predicted_id] = True
-    return detected_student, all_students, len(encodings)
-
+    return detected_student, sorted(set(known_ids)), len(encodings)

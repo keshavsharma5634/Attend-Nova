@@ -1,0 +1,196 @@
+"""Database functions for the timetable, substitute teachers and the minimum attendance setting."""
+import html
+
+import streamlit as st
+
+from src.database.admin_db import get_setting, list_subjects, list_teachers, log_action
+from src.database.config import supabase
+from src.utils import mailer, timetable
+from src.utils.batch import same_batch
+from src.utils.time_utils import now_ist
+
+
+# ---------------------------------------------------------------- settings
+@st.cache_data(ttl=60, show_spinner=False)
+def min_attendance():
+    try:
+        value = int(get_setting("min_attendance", "75"))
+    except Exception:
+        return 75
+    return value if 1 <= value <= 100 else 75
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def timetable_mode():
+    """'off' (ignore the timetable), 'warn' (show a warning) or 'block' (do not allow attendance outside class time)."""
+    try:
+        mode = get_setting("timetable_mode", "off")
+    except Exception:
+        return "off"
+    return mode if mode in ("off", "warn", "block") else "off"
+
+
+# ---------------------------------------------------------------- timetable
+@st.cache_data(ttl=60, show_spinner=False)
+def list_slots(subject_ids=None, all_dates=False):
+    """
+    Slots of the given subjects (a tuple of ids), or of every subject when None.
+    Only slots visible today are returned, unless all_dates is True (the admin editor).
+    """
+    query = supabase.table("timetable_slots").select("*").order("weekday").order("start_time")
+    if subject_ids is not None:
+        if not subject_ids:
+            return []
+        query = query.in_("subject_id", list(subject_ids))
+    rows = query.execute().data or []
+    if not all_dates:
+        today = now_ist().date().isoformat()
+        rows = [r for r in rows if timetable.is_active(r, today)]
+    return rows
+
+
+def _conflict(subject_id, weekday, start, end, valid_from, valid_to):
+    """Returns a message when the same teacher or the same batch already has a class at that time."""
+    subjects = {s["subject_id"]: s for s in list_subjects()}
+    subject = subjects.get(subject_id)
+    if not subject:
+        return ""
+    related = {}
+    for other in subjects.values():
+        if other["subject_id"] == subject_id:
+            continue
+        if other.get("teacher_id") == subject.get("teacher_id"):
+            related[other["subject_id"]] = "teacher"
+        elif same_batch(other, subject):
+            related[other["subject_id"]] = "batch"
+    if not related:
+        return ""
+    for slot in list_slots(tuple(related), all_dates=True):
+        if slot["weekday"] != weekday or not timetable.overlaps(weekday, start, end, [slot]):
+            continue
+        if not timetable.ranges_overlap(valid_from, valid_to, slot.get("valid_from"), slot.get("valid_to")):
+            continue
+        other = subjects[slot["subject_id"]]
+        who = f"{subject.get('teacher_name') or 'This teacher'} already teaches" if related[slot["subject_id"]] == "teacher" else "This batch already has"
+        return f"{who} {other['name']} on {timetable.WEEKDAYS[weekday]} {timetable.clock(slot['start_time'])} - {timetable.clock(slot['end_time'])}."
+    return ""
+
+
+def add_slot(actor, subject_id, weekday, start, end, room="", valid_from=None, valid_to=None):
+    error = timetable.validate_slot(weekday, start, end)
+    if error:
+        raise ValueError(error)
+    if valid_from and valid_to and str(valid_to) < str(valid_from):
+        raise ValueError("The timetable must end after it starts.")
+    for slot in list_slots((subject_id,), all_dates=True):
+        if timetable.ranges_overlap(valid_from, valid_to, slot.get("valid_from"), slot.get("valid_to")) and timetable.overlaps(weekday, start, end, [slot]):
+            raise ValueError("This overlaps another class of the same subject.")
+    message = _conflict(subject_id, weekday, start, end, valid_from, valid_to)
+    if message:
+        raise ValueError(message)
+    supabase.table("timetable_slots").insert({
+        "subject_id": subject_id,
+        "weekday": weekday,
+        "start_time": timetable.clock(start),
+        "end_time": timetable.clock(end),
+        "room": (room or "").strip() or None,
+        "valid_from": str(valid_from) if valid_from else None,
+        "valid_to": str(valid_to) if valid_to else None,
+    }).execute()
+    log_action(actor, "slot_added", "subject", subject_id, f"{timetable.SHORT_DAYS[weekday]} {timetable.clock(start)}-{timetable.clock(end)}")
+
+
+def set_slot_dates(actor, subject_ids, valid_from, valid_to):
+    """Changes how long every class of these subjects stays visible."""
+    if valid_to < valid_from:
+        raise ValueError("The timetable must end after it starts.")
+    if subject_ids:
+        supabase.table("timetable_slots").update({"valid_from": str(valid_from), "valid_to": str(valid_to)}).in_("subject_id", list(subject_ids)).execute()
+    log_action(actor, "timetable_dates_changed", "subject", None, f"{valid_from} to {valid_to}")
+
+
+def delete_slot(actor, slot_id, subject_id=None):
+    supabase.table("timetable_slots").delete().eq("slot_id", slot_id).execute()
+    log_action(actor, "slot_deleted", "subject", subject_id, str(slot_id))
+
+
+# ---------------------------------------------------------------- substitute teachers
+@st.cache_data(ttl=60, show_spinner=False)
+def list_substitutions(subject_id=None, teacher_id=None, upcoming_only=True):
+    """
+    Substitutions as dicts with subject and teacher names added.
+    teacher_id matches the original OR the substitute teacher.
+    """
+    query = supabase.table("substitutions").select("*").order("on_date")
+    if subject_id is not None:
+        query = query.eq("subject_id", subject_id)
+    if upcoming_only:
+        query = query.gte("on_date", now_ist().date().isoformat())
+    rows = query.execute().data or []
+    if teacher_id is not None:
+        rows = [r for r in rows if teacher_id in (r.get("original_teacher_id"), r.get("substitute_teacher_id"))]
+    teachers = {t["teacher_id"]: t["name"] for t in list_teachers()}
+    subjects = {s["subject_id"]: s["name"] for s in list_subjects(include_archived=True)}
+    for row in rows:
+        row["subject"] = subjects.get(row["subject_id"], "Subject")
+        row["original_name"] = teachers.get(row.get("original_teacher_id"), "-")
+        row["substitute_name"] = teachers.get(row.get("substitute_teacher_id"), "-")
+    return rows
+
+
+def create_substitution(actor, subject_id, original_teacher_id, substitute_teacher_id, on_date, reason=""):
+    """Returns '' on success or a short note about the notification email."""
+    if substitute_teacher_id == original_teacher_id:
+        raise ValueError("Choose a different teacher.")
+    if str(on_date) < now_ist().date().isoformat():
+        raise ValueError("Pick today or a later date.")
+    existing = supabase.table("substitutions").select("sub_id").eq("subject_id", subject_id).eq("on_date", str(on_date)).execute().data
+    if existing:
+        raise ValueError("This class already has a substitute on that date. Cancel it first.")
+
+    supabase.table("substitutions").insert({
+        "subject_id": subject_id,
+        "original_teacher_id": original_teacher_id,
+        "substitute_teacher_id": substitute_teacher_id,
+        "on_date": str(on_date),
+        "reason": (reason or "").strip() or None,
+        "created_by": actor,
+    }).execute()
+    log_action(actor, "substitute_assigned", "subject", subject_id, f"{on_date} -> teacher {substitute_teacher_id}")
+
+    # Tell the substitute by email. A failed email must never undo the assignment.
+    try:
+        teachers = {t["teacher_id"]: t for t in list_teachers()}
+        subjects = {s["subject_id"]: s for s in list_subjects(include_archived=True)}
+        target = teachers.get(substitute_teacher_id) or {}
+        if not target.get("email"):
+            return "The substitute has no email on file, so no email was sent."
+        name = (subjects.get(subject_id) or {}).get("name", "a class")
+        body = (
+            f"<p>Dear {html.escape(target.get('name', 'Teacher'))},</p>"
+            f"<p>You are the substitute teacher for <b>{html.escape(name)}</b> on <b>{html.escape(str(on_date))}</b>"
+            f"{' (' + html.escape(reason.strip()) + ')' if reason and reason.strip() else ''}.</p>"
+            "<p>The class will appear in your Take Attendance list on that day.</p>"
+        )
+        ok, error = mailer.send_html(target["email"], f"Substitute class: {name} on {on_date}", body)
+        return "" if ok else f"The substitute was assigned, but the email failed: {error}"
+    except Exception as exc:
+        return f"The substitute was assigned, but the email failed: {exc}"
+
+
+def cancel_substitution(actor, sub_id, subject_id=None):
+    supabase.table("substitutions").delete().eq("sub_id", sub_id).execute()
+    log_action(actor, "substitute_cancelled", "subject", subject_id, str(sub_id))
+
+
+def substituted_subjects(teacher_id, on_date=None):
+    """Subjects this teacher covers on the given date (default today), each with 'substitute_for' set."""
+    day = str(on_date or now_ist().date())
+    rows = [r for r in list_substitutions(teacher_id=teacher_id) if r["substitute_teacher_id"] == teacher_id and r["on_date"] == day]
+    by_id = {s["subject_id"]: s for s in list_subjects()}
+    result = []
+    for row in rows:
+        subject = by_id.get(row["subject_id"])
+        if subject:
+            result.append({**subject, "substitute_for": row["original_name"]})
+    return result

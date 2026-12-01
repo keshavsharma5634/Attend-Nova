@@ -2,23 +2,18 @@ streamlit
 # Utilitites 
 numpy
 pandas
-
 # FACE RECOGNITION
 scikit-learn
 dlib-bin
 git+https://github.com/ageitgey/face_recognition_models
 setuptools<70.0.0
-
-
 supabase
 bcrypt
-
-
-
+reportlab
+pypdf
 segno
 pillow
-
-
-
+cryptography
+opencv-python-headless
 librosa
 resemblyzer
