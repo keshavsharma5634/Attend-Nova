@@ -17,3 +17,5 @@ cryptography
 opencv-python-headless
 librosa
 resemblyzer
+openpyxl
+reportlab
