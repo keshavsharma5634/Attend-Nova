@@ -1,3 +1,7 @@
+import os
+
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
 import streamlit as st
 
 import src.utils.net_fix  # noqa: F401  (must be imported before anything connects to the network)
