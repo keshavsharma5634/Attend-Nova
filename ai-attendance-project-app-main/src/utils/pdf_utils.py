@@ -14,11 +14,9 @@ Requires: reportlab, pypdf  (add both to requirements.txt)
 
 import io
 import math
-from datetime import datetime, timedelta, timezone
 
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_JUSTIFY, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
@@ -40,16 +38,6 @@ def _escape(text):
     )
 
 
-def _format_date(value):
-    """Formats a date, datetime or ISO string as '07 November 2026'."""
-    if hasattr(value, "strftime"):
-        return value.strftime("%d %B %Y")
-    try:
-        return datetime.strptime(str(value)[:10], "%Y-%m-%d").strftime("%d %B %Y")
-    except ValueError:
-        return str(value)
-
-
 def build_leave_application_pdf(
     student_name,
     student_id,
@@ -60,102 +48,86 @@ def build_leave_application_pdf(
     reason_text,
     application_id=None,
     proof_filename=None,
-    application_date=None,
 ):
     """
-    Returns the leave application as PDF bytes, laid out as a formal letter:
+    Returns the leave application as PDF bytes.
 
-        Date
-        To, teacher, subject
-        Subject: Application for leave ...
-        Respected Sir/Madam,
-        body
-        Thanking you. Yours obediently, student name and ID
-        Enclosure (if proof was attached)
-
-    reason_text is the body of the letter only (the AI draft or the plain
-    template). The proof itself is stored separately and never merged in.
+    reason_text is the (AI-polished) body of the application.
+    proof_filename is only mentioned as "attached"; the proof itself is
+    stored separately and is never merged into this PDF.
     """
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=A4,
-        leftMargin=25 * mm,
-        rightMargin=25 * mm,
-        topMargin=22 * mm,
-        bottomMargin=22 * mm,
+        leftMargin=22 * mm,
+        rightMargin=22 * mm,
+        topMargin=20 * mm,
+        bottomMargin=20 * mm,
         title="Leave Application",
     )
 
     styles = getSampleStyleSheet()
-    plain = ParagraphStyle(
-        "LetterPlain", parent=styles["BodyText"], fontName="Helvetica",
-        fontSize=11.5, leading=17,
+    title_style = ParagraphStyle(
+        "LeaveTitle", parent=styles["Title"], fontSize=20, spaceAfter=10
     )
-    body = ParagraphStyle(
-        "LetterBody", parent=plain, alignment=TA_JUSTIFY, leading=18, spaceAfter=6,
-    )
-    right = ParagraphStyle("LetterRight", parent=plain, alignment=TA_RIGHT)
-    small = ParagraphStyle(
-        "LetterSmall", parent=plain, fontSize=8.5, leading=11,
-        textColor=colors.HexColor("#6b7280"),
+    body_style = ParagraphStyle(
+        "LeaveBody", parent=styles["BodyText"], fontSize=11.5, leading=17
     )
 
-    if application_date is None:
-        application_date = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    same_day = str(from_date) == str(to_date)
+    period = str(from_date) if same_day else f"{from_date} to {to_date}"
 
-    from_text = _format_date(from_date)
-    to_text = _format_date(to_date)
-    same_day = from_text == to_text
-    subject_line = (
-        f"Application for leave on {from_text}"
-        if same_day
-        else f"Application for leave from {from_text} to {to_text}"
+    details = [
+        ["Student", f"{student_name} (ID: {student_id})"],
+        ["To", teacher_name],
+        ["Subject", subject_name or "-"],
+        ["Leave period", period],
+    ]
+    if application_id is not None:
+        details.append(["Application ID", str(application_id)])
+
+    table = Table(
+        [[_escape(k), _escape(v)] for k, v in details],
+        colWidths=[38 * mm, 120 * mm],
+    )
+    table.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (1, 0), (1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 11),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+        )
     )
 
     story = [
-        Paragraph(f"Date: {_escape(_format_date(application_date))}", right),
-    ]
-    if application_id is not None:
-        story.append(Paragraph(f"Ref: {_escape(application_id)}", small))
-
-    story += [
-        Spacer(1, 9 * mm),
-        Paragraph("To,", plain),
-        Paragraph(
-            f"{_escape(teacher_name)}<br/>Subject Teacher, {_escape(subject_name or '-')}",
-            plain,
-        ),
-        Spacer(1, 7 * mm),
-        Paragraph(f"<b>Subject: {_escape(subject_line)}</b>", plain),
-        Spacer(1, 7 * mm),
-        Paragraph("Respected Sir/Madam,", plain),
+        Paragraph("Leave Application", title_style),
+        Spacer(1, 6 * mm),
+        table,
+        Spacer(1, 8 * mm),
+        Paragraph("Dear " + _escape(teacher_name) + ",", body_style),
         Spacer(1, 3 * mm),
     ]
 
     for paragraph in str(reason_text or "").split("\n"):
         if paragraph.strip():
-            story.append(Paragraph(_escape(paragraph.strip()), body))
+            story.append(Paragraph(_escape(paragraph.strip()), body_style))
+            story.append(Spacer(1, 2 * mm))
 
-    story += [
-        Spacer(1, 4 * mm),
-        Paragraph("Thanking you.", plain),
-        Spacer(1, 6 * mm),
-        Paragraph("Yours obediently,", plain),
-        Spacer(1, 10 * mm),
-        Paragraph(
-            f"<b>{_escape(student_name)}</b><br/>Student ID: {_escape(student_id)}",
-            plain,
-        ),
-    ]
-
+    story.append(Spacer(1, 6 * mm))
     if proof_filename:
-        story += [
-            Spacer(1, 8 * mm),
+        story.append(
             Paragraph(
-                f"Enclosure: supporting proof ({_escape(proof_filename)})", small
-            ),
-        ]
+                "Supporting proof attached: " + _escape(proof_filename), body_style
+            )
+        )
+        story.append(Spacer(1, 4 * mm))
+
+    story.append(Paragraph("Thank you,<br/>" + _escape(student_name), body_style))
 
     doc.build(story)
     return buffer.getvalue()
@@ -205,7 +177,7 @@ def _build_stamp_overlay(
     teacher_name,
     decided_on,
     signature_png_bytes,
-    stamp_diameter=50 * mm,
+    stamp_diameter=46 * mm,
     margin=18 * mm,
 ):
     """Returns a single-page PDF (bytes) that contains only the stamp."""
@@ -228,15 +200,15 @@ def _build_stamp_overlay(
     c.circle(cx, cy, radius, stroke=1, fill=0)
     c.setLineWidth(0.9)
     c.circle(cx, cy, radius - 4.5 * mm, stroke=1, fill=0)
-    c.circle(cx, cy, radius * 0.55, stroke=1, fill=0)
+    c.circle(cx, cy, radius * 0.60, stroke=1, fill=0)
 
     # Text along the ring
-    text_radius = radius * 0.55 + 2.4 * mm
+    text_radius = radius * 0.60 + 3.2 * mm
     _draw_arc_text(
         c, label, cx, cy, text_radius, 90, "Helvetica-Bold", 8.2, top=True
     )
     _draw_arc_text(
-        c, str(decided_on), cx, cy, text_radius + 2.6 * mm, 270,
+        c, str(decided_on), cx, cy, text_radius + 2.2 * mm, 270,
         "Helvetica-Bold", 8.2, top=False,
     )
 
@@ -246,7 +218,7 @@ def _build_stamp_overlay(
     c.drawCentredString(cx + text_radius + 1.4 * mm, cy - 1.5, "*")
 
     # Teacher signature in the center
-    inner = radius * 0.55
+    inner = radius * 0.60
     if signature_png_bytes:
         try:
             image = ImageReader(io.BytesIO(signature_png_bytes))
@@ -297,7 +269,10 @@ def apply_decision_stamp(
     writer = PdfWriter()
 
     last_index = len(reader.pages) - 1
-    for index, page in enumerate(reader.pages):
+    for index, source_page in enumerate(reader.pages):
+        # Add the page to the writer first. Newer pypdf versions only allow merging
+        # into a page that already belongs to a writer.
+        page = writer.add_page(source_page)
         if index == last_index:
             width = float(page.mediabox.width)
             height = float(page.mediabox.height)
@@ -306,7 +281,6 @@ def apply_decision_stamp(
             )
             overlay_page = PdfReader(io.BytesIO(overlay_bytes)).pages[0]
             page.merge_page(overlay_page)
-        writer.add_page(page)
 
     output = io.BytesIO()
     writer.write(output)
