@@ -996,15 +996,19 @@ def _reports_low(admin):
         confirm = st.checkbox(f"Send {len(rows)} warning(s)", key="risk_confirm")
         if st.button("Send warnings", type="primary", disabled=not confirm, key="risk_send"):
             sent = failed = 0
+            first_error = ""
             with st.spinner("Sending emails..."):
                 for r in rows:
                     targets = [r.get("email")] + ([r.get("parent_email")] if to_parents else [])
                     for address in filter(None, targets):
-                        ok, _ = send_low_attendance_email(address, r["name"], r["subject"], r["percent"], threshold)
+                        ok, error = send_low_attendance_email(address, r["name"], r["subject"], r["percent"], threshold)
                         sent += ok
                         failed += not ok
+                        first_error = first_error or (error if not ok else "")
             db.log_action(admin["username"], "warning_emails_sent", "report", None, f"{sent} sent, {failed} failed")
-            st.success(f"{sent} email(s) sent, {failed} failed.")
+            (st.success if not failed else st.warning)(f"{sent} email(s) sent, {failed} failed.")
+            if first_error:
+                st.error(f"Reason for the first failure: {first_error}")
 
     st.divider()
     st.markdown("#### Weekly summary for parents")
@@ -1016,13 +1020,17 @@ def _reports_low(admin):
     if st.button("Send weekly summaries", type="primary", disabled=not confirm_week or not with_email, key="week_send"):
         label = now_ist().strftime("%d %b %Y")
         sent = failed = 0
+        first_error = ""
         with st.spinner("Sending emails..."):
             for sid in with_email:
-                ok, _ = send_weekly_summary(students[sid]["parent_email"], students[sid]["name"], percentages.get(sid, []), label)
+                ok, error = send_weekly_summary(students[sid]["parent_email"], students[sid]["name"], percentages.get(sid, []), label)
                 sent += ok
                 failed += not ok
+                first_error = first_error or (error if not ok else "")
         db.log_action(admin["username"], "weekly_summaries_sent", "report", None, f"{sent} sent, {failed} failed")
-        st.success(f"{sent} email(s) sent, {failed} failed.")
+        (st.success if not failed else st.warning)(f"{sent} email(s) sent, {failed} failed.")
+        if first_error:
+            st.error(f"Reason for the first failure: {first_error}")
 
 
 # ---------------------------------------------------------------- settings
